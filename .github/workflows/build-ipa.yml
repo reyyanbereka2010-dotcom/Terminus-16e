@@ -1,0 +1,130 @@
+name: Build IPA
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag name to publish a GitHub Release (e.g. v1.0)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark release as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build Terminus IPA
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        run: |
+          if [ -d /Applications/Xcode_27.2.app/Contents/Developer ]; then
+            sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Run static audit
+        run: python3 tests/audit_static.py
+
+      - name: Build Terminus.app (unsigned arm64e)
+        run: |
+          xcodebuild \
+            -project Terminus.xcodeproj \
+            -scheme Terminus \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            ARCHS=arm64e \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package Terminus.ipa
+        run: |
+          rm -rf stage dist
+          mkdir -p stage/Payload dist
+          cp -R build/DerivedData/Build/Products/Release-iphoneos/Terminus.app stage/Payload/
+
+          if [ -f sources/root_payload.c ]; then
+            SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+            xcrun --sdk iphoneos clang -dynamiclib -arch arm64e \
+              -isysroot "$SDK_PATH" \
+              -miphoneos-version-min=27.0 \
+              -O2 -Wall -Wextra \
+              -install_name @rpath/root_payload.dylib \
+              -o stage/Payload/Terminus.app/root_payload.dylib \
+              sources/root_payload.c
+          fi
+
+          (cd stage && zip -qry "../dist/Terminus.ipa" Payload)
+
+          echo "=== Verifying bundle binaries ==="
+          file stage/Payload/Terminus.app/Terminus
+          if [ -f stage/Payload/Terminus.app/root_payload.dylib ]; then
+            file stage/Payload/Terminus.app/root_payload.dylib
+          fi
+          ls -lh dist/Terminus.ipa
+          shasum -a 256 dist/Terminus.ipa | tee dist/Terminus.ipa.sha256
+
+      - name: Upload IPA workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Terminus-ipa
+          path: |
+            dist/Terminus.ipa
+            dist/Terminus.ipa.sha256
+
+      - name: Publish GitHub Release
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') ||
+          (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRERELEASE: ${{ inputs.prerelease == true }}
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG_NAME="${{ github.ref_name }}"
+          else
+            TAG_NAME="${{ inputs.release_tag }}"
+          fi
+
+          SHA256="$(awk '{print $1}' dist/Terminus.ipa.sha256)"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/Terminus.ipa dist/Terminus.ipa.sha256 --clobber
+          else
+            EXTRA_ARGS=()
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              EXTRA_ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG_NAME" \
+              dist/Terminus.ipa \
+              dist/Terminus.ipa.sha256 \
+              --target "${{ github.sha }}" \
+              --title "Terminus $TAG_NAME" \
+              --notes "Automated unsigned \`arm64e\` IPA build from \`${{ github.sha }}\`.
+
+**SHA-256 (\`Terminus.ipa\`):** \`$SHA256\`" \
+              --generate-notes \
+              "${EXTRA_ARGS[@]}"
+          fi
