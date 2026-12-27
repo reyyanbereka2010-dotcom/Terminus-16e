@@ -354,6 +354,91 @@ static const KRWTargetProfile kProfiles[] = {
         .zeroMapCount = 1,
     },
     {
+        // iPhone 16e (t8140, A18) on 27.0.1. Every address, plane, and subtype
+        // below comes from the exact iPhone17,5 24A446 kernelcache and
+        // DeviceTree. The H16 planar helper/consumer save the same registers
+        // as 24A446 iPhone19,2, while the exact template's 97/98, 103/104,
+        // and 165/166 planes match this build's inner/outer saved-register
+        // layout. DeviceTree ane-type=0x200 maps to ANE CPU subtype 9;
+        // read/zero use the native subtype-9 generated carriers from the
+        // OffsetFinder2 carrier set, while write/exact are subtype-7
+        // templates retargeted at load time. Use the direct exact-write
+        // graph (NoTargetZero, no transient zero+max route). Runtime
+        // validation is still pending.
+        .identifier = "iphone17,5-24A446",
+        .machine = "iPhone17,5",
+        .build = "24A446",
+        .capabilities = KRWCapabilityBootKCRead |
+            KRWCapabilityBootKCWrite |
+            KRWCapabilityUnalignedBufferIO |
+            KRWCapabilityExactRelayRestore |
+            KRWCapabilityTransientZeroWrite |
+            KRWCapabilityArbitraryMappedRead |
+            KRWCapabilityArbitraryMappedWrite |
+            KRWCapabilityCrossQwordIO |
+            KRWCapabilityCrossPageIO |
+            KRWCapabilityNeighborPreserving |
+            KRWCapabilityPersistentLifecycle,
+        .staticKernelBase = 0xfffffff00700c000ULL,
+        .imageSize = 0x49a0000ULL,
+        .traceRingBase = 0xfffffff00b968e80ULL,
+        .traceRingCounter = 0xfffffff00b980e80ULL,
+        // First 16 KiB-aligned page fully inside the liveness-free gap of
+        // kernel __DATA.__bss after the global struct ending at 0xb7e1f20
+        // and before the live buffer at 0xb7f1000.  The 0x3000-byte layout
+        // ends at 0xb7e7000, within this single runtime page.
+        .scratchBase = 0xfffffff00b7e4000ULL,
+        .scratchSize = 0x3000ULL,
+        .textExecBase = 0xfffffff00ab60000ULL,
+        .textExecProbeSize = 0x100000ULL,
+        .hostVMInfo64ControlBase = 0xfffffff00b714128ULL,
+        .hostVMInfo64DataBase = 0xfffffff00b802030ULL,
+        .hostVMInfo64Size = 0x1a0,
+        // host_statistics64 flavor 3/count 4 selects slot 7. Flavor 5/count
+        // 12 selects slot 2 and observes slot 7's backing-pointer field.
+        .bulkReadControlBase = 0xfffffff00b714218ULL,
+        .bulkReadDataBase = 0xfffffff00b8022ccULL,
+        .bulkReadFlavor = 3,
+        .bulkReadCount = 4,
+        .bulkReadAckControlBase = 0xfffffff00b714150ULL,
+        .bulkReadAckDataBase = 0xfffffff00b8021d0ULL,
+        .bulkReadAckFlavor = 5,
+        .bulkReadAckCount = 12,
+        // The post-parser {auxiliary, read-envelope} pair lives at
+        // ctx+0x2710/0x2718; inner x22/x19 cross to outer x26/x19 at planes
+        // 237/238 and 251/252 with the H16 0x2b0/0x250 frame layout.
+        .readPostObjectLinkOffset = 0x2710,
+        .readSinkLowPlane = 237,
+        .readSinkHighPlane = 238,
+        // DeviceTree ane-type=512 with no aneType or ane-subtype override;
+        // AppleH16ANEInterface maps it to CPU subtype 9.
+        .hwxCPUSubtype = 9,
+        .readTemplate = "read_s9_template",
+        .readTemplateSize = 65536,
+        .readTemplateSHA256 =
+            "87ded250e2962d0ca0831c8c9eb0a189481e6522b9f509feba7fcc4625a0ad91",
+        .writeTemplate = "write_max_template",
+        .writeTemplateSize = 81920,
+        .writeTemplateSHA256 =
+            "e42142a4703dc6f575eda8ce3b3044a77a4b35b51b22a731455c3585d188e280",
+        // Value-array planes 93/94 reach the inner saved x24 at body+0x270,
+        // which the outer consumer reloads for the unsigned-max store.
+        .writeLowPlane = 93,
+        .writeHighPlane = 94,
+        // populateBindIO reads the bind-validation vector at procedure+0x160
+        // and performs a strict count/index check before processing binds.
+        .exactBindVectorOffset = 0x160,
+        .exactWriteTemplate = "write_exact6_template",
+        .exactWriteTemplateSize = 81920,
+        .exactWriteTemplateSHA256 =
+            "8c176a4379c7c7ad30558ba5452c3f1f573f7b3bb430ddff48ae14a08cc8b636",
+        .zeroTemplate = "zero_s9_template",
+        .zeroTemplateSize = 65536,
+        .zeroTemplateSHA256 =
+            "9c04e4cff00cd8635cbf1cb25544193eb613a52d53461d7d3206fe166ff65cfe",
+        .zeroMapCount = 1,
+    },
+    {
         // A20 Pro (iPhone19,2) on 27.0.1.  Every kernel address below comes
         // from the exact 24A446 arm64e.x1 release kernelcache.  The H16 ANE
         // parser's complete caller chain retains the H18 carrier geometry:

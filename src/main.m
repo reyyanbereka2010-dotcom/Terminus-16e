@@ -1,7 +1,62 @@
 #import "krw.h"
+#import "root_signal.h"
 
 #import <UIKit/UIKit.h>
+#import <fcntl.h>
+#import <limits.h>
+#import <mach-o/dyld.h>
+#import <stdio.h>
+#import <string.h>
+#import <sys/stat.h>
 #import <sys/sysctl.h>
+#import <unistd.h>
+
+static int TerminusRootHelperMain(void)
+{
+    char executable[PATH_MAX] = {0};
+    uint32_t executableSize = sizeof(executable);
+    if (_NSGetExecutablePath(executable, &executableSize) != 0) {
+        return 1;
+    }
+    char directory[PATH_MAX] = {0};
+    if (strlcpy(directory, executable, sizeof(directory)) >=
+        sizeof(directory)) {
+        return 2;
+    }
+    char *slash = strrchr(directory, '/');
+    if (!slash || slash == directory) {
+        return 3;
+    }
+    *slash = '\0';
+    char proofPath[PATH_MAX] = {0};
+    int proofLength = snprintf(proofPath, sizeof(proofPath),
+        "%s/Documents/r", directory);
+    if (proofLength <= 0 || (size_t)proofLength >= sizeof(proofPath)) {
+        return 4;
+    }
+    uid_t realUid = getuid();
+    uid_t effectiveUid = geteuid();
+    int fd = open(proofPath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        char line[1024] = {0};
+        int length = snprintf(line, sizeof(line),
+            "uid=%u euid=%u getuid=%u geteuid=%u pid=%d executable=%s\n",
+            (unsigned)realUid, (unsigned)effectiveUid,
+            (unsigned)getuid(), (unsigned)geteuid(),
+            (int)getpid(), executable);
+        if (length > 0 && (size_t)length < sizeof(line)) {
+            write(fd, line, (size_t)length);
+        }
+        fsync(fd);
+        close(fd);
+        chown(proofPath, 0, 0);
+        chmod(proofPath, 0644);
+    }
+    for (;;) {
+        sleep(60);
+    }
+    return 0;
+}
 
 static NSString *SystemValue(const char *name)
 {
@@ -15,6 +70,13 @@ static NSString *SystemValue(const char *name)
         return @"?";
     }
     return [NSString stringWithUTF8String:data.bytes] ?: @"?";
+}
+
+static void TerminusConsole(NSString *line)
+{
+    if (!line.length) return;
+    fprintf(stderr, "TERMINUS %s\n", line.UTF8String);
+    fflush(stderr);
 }
 
 @interface TerminusViewController : UIViewController
@@ -82,11 +144,19 @@ static NSString *SystemValue(const char *name)
 - (void)viewDidAppear:(BOOL)animated
 {
     [super viewDidAppear:animated];
+    NSArray<NSString *> *arguments = NSProcessInfo.processInfo.arguments;
+    BOOL noArguments = arguments.count <= 1;
     if (self.autoStarted ||
-        ![NSProcessInfo.processInfo.arguments containsObject:@"--auto"]) {
+        (!noArguments && ![arguments containsObject:@"--auto"])) {
         return;
     }
     self.autoStarted = YES;
+    if (noArguments) {
+        // airbridge launches without argv; make that launch run the direct
+        // kernproc -> self proc walk and ucred patch.
+        setenv("KRW_DEFAULT_WALK_PATCH", "1", 1);
+    }
+    [UIApplication sharedApplication].idleTimerDisabled = YES;
     [self run];
 }
 
@@ -106,6 +176,7 @@ static NSString *SystemValue(const char *name)
 - (void)append:(NSString *)line
 {
     if (!line.length) return;
+    TerminusConsole(line);
     dispatch_async(dispatch_get_main_queue(), ^{
         [self flushLogs];
         [self appendNow:line];
@@ -115,6 +186,7 @@ static NSString *SystemValue(const char *name)
 - (void)appendLog:(NSString *)line
 {
     if (!line.length) return;
+    TerminusConsole(line);
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.pendingLogs addObject:line];
         if (self.logFlushPending) return;
@@ -206,6 +278,68 @@ static NSString *SystemValue(const char *name)
                    [build isEqualToString:@"24A94425"]) {
             suite = @"libkrw conformance";
         }
+        BOOL signalScan = [arguments containsObject:@"--signal-root-scan"];
+        BOOL signalExploit = [arguments containsObject:@"--signal-root"] ||
+            [arguments containsObject:@"--signal-self"];
+        if (signalScan || signalExploit) {
+            [self setRunTitle:signalScan ? @"SCANNING" : @"SIGNALING"];
+            [self appendStage:[NSString stringWithFormat:@"2/2  %@",
+                signalScan ? @"root daemon scan" : @"root signal frame"]];
+            [self append:signalScan ?
+                @"Walking allproc from kernproc and reporting root processes read-only." :
+                @"Arming a root daemon signal-frame command through the kernel relay."];
+            BOOL signalOK = krw_signal_root_run(logger, signalScan);
+            NSString *signalError = signalOK ? nil :
+                [krw_last_error() ?: @"root signal path failed" copy];
+            status = krw_deinit();
+            if (status != KRWStatusOK) {
+                [self appendStage:@"FAIL"];
+                [self append:[NSString stringWithFormat:
+                    @"Socket cleanup failed: %@", krw_last_error()]];
+                [self finish:status];
+                return;
+            }
+            if (!signalOK) {
+                [self appendStage:@"FAIL"];
+                [self append:signalError ?: @"Root signal path failed."];
+                [self finish:KRWStatusPrimitiveFailed];
+                return;
+            }
+            [self appendStage:@"PASS"];
+            [self append:signalScan ?
+                @"Root daemon scan passed." : @"Root signal command executed."];
+            [self finish:KRWStatusOK];
+            return;
+        }
+
+        if ([arguments containsObject:@"--sptm-probe"]) {
+            [self setRunTitle:@"SPTM PROBE"];
+            [self appendStage:@"2/2  SPTM probe"];
+            [self append:@"Reading SPTM retype-gate globals and tables "
+                @"through the kernel I/O primitive (read-only)."];
+            BOOL probeOK = krw_sptm_probe();
+            NSString *probeError = probeOK ? nil :
+                [krw_last_error() ?: @"SPTM probe failed" copy];
+            status = krw_deinit();
+            if (status != KRWStatusOK) {
+                [self appendStage:@"FAIL"];
+                [self append:[NSString stringWithFormat:
+                    @"Socket cleanup failed: %@", krw_last_error()]];
+                [self finish:status];
+                return;
+            }
+            if (!probeOK) {
+                [self appendStage:@"FAIL"];
+                [self append:probeError ?: @"SPTM probe failed."];
+                [self finish:KRWStatusPrimitiveFailed];
+                return;
+            }
+            [self appendStage:@"PASS"];
+            [self append:@"SPTM probe completed."];
+            [self finish:KRWStatusOK];
+            return;
+        }
+
         if (stableSocket || !proofDuringInit) {
             [self setRunTitle:@"TESTING"];
             [self appendStage:[NSString stringWithFormat:@"2/2  %@", suite]];
@@ -292,6 +426,9 @@ static NSString *SystemValue(const char *name)
 
 int main(int argc, char *argv[])
 {
+    if (getuid() == 0 || geteuid() == 0) {
+        return TerminusRootHelperMain();
+    }
     @autoreleasepool {
         return UIApplicationMain(argc, argv, nil,
             NSStringFromClass(TerminusAppDelegate.class));

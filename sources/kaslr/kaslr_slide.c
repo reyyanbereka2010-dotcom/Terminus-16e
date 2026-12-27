@@ -805,7 +805,6 @@ static int kslide_main(int argc, char **argv)
 	 * last 5 s stack tick, the pressure the squeeze creates runs it at once.
 	 * Otherwise it runs at the next tick. */
 	double lavg[3] = { 0 }, plavg[3] = { 0 }, repulse = 0, last_tick = now();
-	uint64_t chains_at_tick = 0;
 	int have_lavg = getloadavg(plavg, 3) == 3;
 	printf("[*] tick source: %s\n", have_lavg ? "getloadavg" : "5 s timer (getloadavg refused)");
 	g_parks = 1;
@@ -843,21 +842,18 @@ static int kslide_main(int argc, char **argv)
 			last_tick = now();
 			g_ticks++;
 			repulse = now() + 1.5;
-			chains_at_tick = g_chainpages;
 		}
 		/* Re-park only when a tick came and went without stacks, and 1.5 s
 		 * after it: then the collection has run, and the park's
 		 * allocations and frees land well inside one period. */
 		if (repulse && now() >= repulse) {
 			repulse = 0;
-			/* Someone else's churn can hold the collection target above
-			 * one park; a bigger park still clears it. */
-			if (g_chainpages == chains_at_tick) {
-				park_n = park_n * 2 > PARK_POOL ? PARK_POOL : park_n * 2;
-				park_grow(park_n);
-				kstack_park(park_n);
-				g_parks++;
-			}
+			/* Fresh stacks every collection tick: the previous park's
+			 * stacks were handed to the VM free list at the tick. */
+			park_n = park_n * 2 > PARK_POOL ? PARK_POOL : park_n * 2;
+			park_grow(park_n);
+			kstack_park(park_n);
+			g_parks++;
 		}
 		squeeze_hold();
 		usleep(50 * 1000);
@@ -869,9 +865,10 @@ static int kslide_main(int argc, char **argv)
 		fired = v1 >= MIN_VOTES && v1 >= 2 * v2;
 		if (fired || now() - last >= 2) {
 			printf("    %6.1fs  %llu %ss  %llu pages  %llu with a frame chain  "
-			       "best 0x%llx, %u votes to %u  (%d ticks, %d parks)\n", elapsed,
+			       "%zu words  best 0x%llx, %u votes to %u  (%d ticks, %d parks)\n", elapsed,
 			       (unsigned long long)runs, leak_unit, (unsigned long long)pages,
-			       (unsigned long long)cp, (unsigned long long)best * SLIDE_ALIGN,
+			       (unsigned long long)cp, nseen,
+			       (unsigned long long)best * SLIDE_ALIGN,
 			       v1, v2, g_ticks, g_parks);
 			last = now();
 		}

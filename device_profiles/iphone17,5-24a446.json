@@ -1,0 +1,186 @@
+{
+  "addresses": {
+    "bulk_read_ack_control_base": "0xfffffff00b714150",
+    "bulk_read_ack_data_base": "0xfffffff00b8021d0",
+    "bulk_read_control_base": "0xfffffff00b714218",
+    "bulk_read_data_base": "0xfffffff00b8022cc",
+    "host_vm_info64_control_base": "0xfffffff00b714128",
+    "host_vm_info64_data_base": "0xfffffff00b802030",
+    "host_vm_info64_size": "0x1a0",
+    "image_size": "0x49a0000",
+    "scratch_base": "0xfffffff00b7e4000",
+    "scratch_size": "0x3000",
+    "static_kernel_base": "0xfffffff00700c000",
+    "text_exec_base": "0xfffffff00ab60000",
+    "text_exec_probe_size": "0x100000",
+    "trace_ring_base": "0xfffffff00b968e80",
+    "trace_ring_counter": "0xfffffff00b980e80"
+  },
+  "ane_interface": "com.apple.driver.AppleH16ANEInterface",
+  "build": "24A446",
+  "evidence": {
+    "ane_planar_assignment_array_offset": "0x2c",
+    "ane_planar_comparator": "0xfffffff008c696f8",
+    "ane_planar_consumer": "0xfffffff008c52490",
+    "ane_planar_consumer_callsite": "0xfffffff008c53d40",
+    "ane_planar_consumer_stack_frame_size": "0x250",
+    "ane_planar_context_planes": [
+      251,
+      252
+    ],
+    "ane_planar_helper": "0xfffffff008c69800",
+    "ane_planar_immediate_caller": "0xfffffff008c6837c",
+    "ane_planar_immediate_stack_frame_size": "0x2b0",
+    "ane_planar_output_stack_offset": "0xd0",
+    "ane_planar_value_array_offset": "0xfc",
+    "ane_planar_patch_control_register_offsets": {
+      "outer_body_0xe0": [
+        165,
+        166
+      ],
+      "outer_saved_x19": [
+        251,
+        252
+      ],
+      "outer_saved_x26": [
+        237,
+        238
+      ],
+      "outer_saved_x27": [
+        235,
+        236
+      ],
+      "inner_saved_x19": [
+        103,
+        104
+      ],
+      "inner_saved_x22": [
+        97,
+        98
+      ],
+      "inner_saved_x24": [
+        93,
+        94
+      ],
+      "inner_saved_x29": [
+        105,
+        106
+      ]
+    },
+    "ane_planar_property_parser": "0xfffffff008cab02c",
+    "ane_planar_property_setter": "0xfffffff008cae564",
+    "ane_planar_property_setter_24c69_fixed": "0xfffffff008cd4ed0",
+    "ane_planar_result_planes": [
+      237,
+      238
+    ],
+    "ane_populate_bind_io": "0xfffffff008c67e2c",
+    "ane_populate_bind_io_vector_offset": "0x160",
+    "ane_read_context_register": "x19",
+    "ane_read_count_load": "0xfffffff008c5160c",
+    "ane_read_count_store": "0xfffffff008c51610",
+    "ane_read_entry": "0xfffffff008c51140",
+    "ane_read_envelope_link_offset": "0x2718",
+    "ane_read_gate_branch": "0xfffffff008c51618",
+    "ane_read_high_store": "0xfffffff008c51660",
+    "ane_read_low_store": "0xfffffff008c51658",
+    "ane_read_post_object_link_offset": "0x2710",
+    "ane_read_result_register": "x26",
+    "ane_subtype_init": "0xfffffff008d175c0",
+    "ane_subtype_validate": "0xfffffff008c4bc98",
+    "ane_text_exec_base": "0xfffffff008c13920",
+    "ane_type": 512,
+    "bulk_flavor_3_table_index": 7,
+    "bulk_flavor_5_table_index": 2,
+    "device_tree_ane_node": "/device-tree/children[7]/arm-io/children[80]/ane",
+    "device_tree_ane_properties": {
+      "absence_of_aneType_and_ane_subtype": true,
+      "compatible": "ane,t8020",
+      "phandle": 225
+    },
+    "exact_bind_vector_offset": "0x160",
+    "graphics_data_base": "0xfffffff00b964458",
+    "graphics_data_size": "0x1ca48",
+    "host_cache_counts": {
+      "bulk": 4,
+      "host_vm_info64": 104,
+      "read_ack": 12
+    },
+    "host_stats_signature": "0xfffffff00abdb9fc",
+    "host_stats_variant": "umull",
+    "hwx_cpu_subtype": 9,
+    "hwx_cpu_subtype_derivation": "DeviceTree ane-type=0x200 has no aneType override; AppleH16ANEInterface subtype initialization maps 0x200 to CPU subtype 9, and ane-subtype is absent.",
+    "read_context_planes": [
+      251,
+      252
+    ],
+    "read_plane_derivation": "Generic read carrier promotes two sparse maps to planes 237/238 and patches the unique common map pair to 251/252; inner frame 0x2b0 crosses to outer saved x26 (result) at outer+0x200 and x19 (context) at outer+0x238.",
+    "read_sink_planes": [
+      237,
+      238
+    ],
+    "scratch_base": "0xfffffff00b7e4000",
+    "scratch_derivation": "First 16 KiB-aligned page fully inside the liveness-free gap of persistent writable kernel __DATA.__bss [0xb7a1000,0xb8460a0): preceding global struct ends at 0xfffffff00b7e1f20 and next live buffer begins at 0xfffffff00b7f1000. The 0x3000-byte layout at 0xfffffff00b7e4000 ends at 0xfffffff00b7e7000, wholly inside that gap and inside one runtime 16 KiB page. Static scans found no data-pointer, ADRP/ADR, or movwide references in the window; manual liveness analysis confirmed all page-0xb7e1000 references terminate at offset 0xb7e1f18 and all page-0xb7f1000 accesses stay at or above 0xb7f1000. The earlier __KLDDATA tail candidate was empirically proven unmapped by the 09:17 panic and is rejected.",
+    "template_layouts": {
+      "exact_write_planes": [
+        97,
+        98,
+        103,
+        104,
+        165,
+        166
+      ],
+      "generic_read_common_maps": [
+        "0x5608",
+        "0x573c"
+      ],
+      "generic_read_common_symbol": 80,
+      "generic_read_common_input_index": 17,
+      "generic_read_promoted_maps": [
+        "0x4798",
+        "0x48cc"
+      ],
+      "generic_read_vector_capacity_records": 32,
+      "zero_map_count": 1,
+      "zero_map_high": "0x43fc",
+      "zero_map_low": "0x42c8"
+    },
+    "templates_source_subtype": {
+      "exact_write": 7,
+      "read": 9,
+      "write": 7,
+      "zero": 9
+    },
+    "trace_counter_offset": "0x1ca28",
+    "trace_ring_offset": "0x4a28",
+    "vulnerability_24c69_fix": "The exact 24C69 setter rejects plane values above 3 before storing [object+0x84], returning the 'plane id %u out of range' error.",
+    "write_sink_planes": [
+      93,
+      94
+    ],
+    "write_plane_derivation": "Value-array planes 93/94 address the inner saved x24 at inner body+0x270, which the outer consumer reloads before the unsigned-max store; template placeholder fields 0x6600/0x6734 carry planes 93/94.",
+    "zero_redirect_planes": [],
+    "zero_sink_planes": [
+      105,
+      106
+    ]
+  },
+  "firmware": {
+    "ipsw_url": "https://updates.cdn-apple.com/2026FallFCS/096468f2-4871-44bd-bcba-5b661400d70b/iPhone17,5_27.0.1_24A446_Restore.ipsw",
+    "device_tree_image": "Firmware/all_flash/DeviceTree.v59ap.im4p"
+  },
+  "kernel_sha256": "15bf13577c6e8c3d4f10b95d93a8315a8a80027fd9b25a94951570b719bace25",
+  "machine": "iPhone17,5",
+  "notes": [
+    "Unvalidated candidate profile derived exclusively from the exact iPhone17,5 24A446 kernelcache and DeviceTree. No address, plane, subtype, or template tolerance was copied from another machine or build.",
+    "The profile uses the direct exact-write graph (NoTargetZero, no TransientZeroWrite), the same route used by the runtime-validated iPad16,1 profile, because the subtype-7 exact template and the H16 frame layout are structurally present on this build. Hardware bring-up is still required before any runtime claim.",
+    "Capabilities: BootKCRead, BootKCWrite, UnalignedBufferIO, ExactRelayRestore, ArbitraryMappedRead, ArbitraryMappedWrite, CrossQwordIO, CrossPageIO, NeighborPreserving, NoTargetZero, PersistentLifecycle.",
+    "Read/zero use the native subtype-9 generated carriers (read_s9_template.hwx, zero_s9_template.hwx) from the upstream OffsetFinder2 carrier set; write_max and write_exact6 remain subtype-7 templates retargeted to subtype 9 at load time.",
+    "On-device KASLR solved at slides 0x41360000 and 0x3d0d8000. An early legacy subtype-7 zero attempt stopped cleanly on loaded=1; native subtype-9 zero64 completion semantics have not yet been observed on hardware.",
+    "Run 4 reached the first exact-scratch zero (context+0xa0) and panicked with ESR 0x96000047 (write translation fault L3) at static 0xb70d000+0x2dd0, proving the __KLDDATA tail page unmapped at runtime. The candidate scratch is now the 16 KiB-aligned kernel __DATA.__bss gap page 0xb7e4000; runtime validation remains pending."
+  ],
+  "runtime_validated": false,
+  "schema": 1,
+  "status": "candidate",
+  "templates_validated": true
+}

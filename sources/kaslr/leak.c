@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -37,6 +38,10 @@
 #define PLAIN   698u    /* bytes the "bvxn" block really holds */
 #define CUT     22u     /* bytes dropped from the end of the stream */
 #define MAXMISS 64      /* consecutive failed reads that mean it is fixed */
+/* Hold one decompressed buffer per file so a whole batch is allocated from
+ * the VM free list before any of it is returned.  One recycled file only
+ * ever hands back its own four pages; a batch drains past those pages. */
+#define BATCH   128u
 
 const char *leak_usage = "<writable dir>";
 const char *leak_unit = "read";
@@ -51,9 +56,12 @@ size_t leak_cap = SIZE;
 size_t leak_kpage_off = 0;
 
 static unsigned char plain[PLAIN];
-static char path[1024];
-static int fd = -1;
-static void *map = MAP_FAILED;
+static char *paths[BATCH];
+static int fds[BATCH];
+static void *maps[BATCH];
+static unsigned batch_count;
+static unsigned batch_next;
+static int batch_round_started;
 static int miss;
 
 int leak_setup(int argc, char **argv)
@@ -68,6 +76,7 @@ int leak_setup(int argc, char **argv)
 		fprintf(stderr, "need %s\n", leak_usage);
 		return 2;
 	}
+	leak_teardown();
 
 	/* [1] */
 	for (unsigned i = 0; i < PLAIN; i++)
@@ -88,32 +97,60 @@ int leak_setup(int argc, char **argv)
 	memcpy(x + 4, &type, 4);
 	memcpy(x + 8, &usize, 8);
 	memcpy(x + 16, stream, slen);
-	snprintf(path, sizeof path, "%s/lzfse_short_block.%d", argv[0], getpid());
-	fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
-	if (fd < 0) {
-		perror(path);
-		return 2;
+	for (unsigned i = 0; i < BATCH; i++) {
+		char path[1024];
+		snprintf(path, sizeof path, "%s/lzfse_short_block.%d.%u",
+		         argv[0], getpid(), i);
+		int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
+		if (fd < 0) {
+			if (i == 0) {
+				perror(path);
+				leak_teardown();
+				return 2;
+			}
+			fprintf(stderr, "batch stopped at %u files: %s\n", i,
+			        strerror(errno));
+			break;
+		}
+		close(fd);
+		if (setxattr(path, "com.apple.decmpfs", x, 16 + slen, 0,
+		             XATTR_NOFOLLOW) || chflags(path, UF_COMPRESSED)) {
+			perror("setxattr/chflags");
+			unlink(path);
+			if (i == 0) {
+				leak_teardown();
+				return 2;
+			}
+			fprintf(stderr, "batch stopped at %u files: %s\n", i,
+			        strerror(errno));
+			break;
+		}
+		fd = open(path, O_RDONLY);
+		void *map = fd >= 0 ? mmap(NULL, SIZE, PROT_READ, MAP_SHARED, fd, 0)
+		                    : MAP_FAILED;
+		if (map == MAP_FAILED) {
+			perror("open/mmap");
+			if (fd >= 0) close(fd);
+			unlink(path);
+			if (i == 0) {
+				leak_teardown();
+				return 2;
+			}
+			break;
+		}
+		paths[i] = strdup(path);
+		fds[i] = fd;
+		maps[i] = map;
+		batch_count = i + 1;
 	}
-	close(fd);
-	fd = -1;
-	if (setxattr(path, "com.apple.decmpfs", x, 16 + slen, 0, XATTR_NOFOLLOW) ||
-	    chflags(path, UF_COMPRESSED)) {
-		perror("setxattr/chflags");
+	if (!batch_count) {
 		leak_teardown();
 		return 2;
 	}
-	/* The mapping exists only so msync can drop the file's cached pages, so
-	 * that each read decompresses into fresh ones. */
-	fd = open(path, O_RDONLY);
-	if (fd >= 0)
-		map = mmap(NULL, SIZE, PROT_READ, MAP_SHARED, fd, 0);
-	if (map == MAP_FAILED) {
-		perror("open/mmap");
-		leak_teardown();
-		return 2;
-	}
-	printf("[2] %s: uncompressed_size=%u, type 11, UF_COMPRESSED, mapped shared\n",
-	       path, SIZE);
+	printf("[2] %u files: uncompressed_size=%u, type 11, UF_COMPRESSED, mapped shared\n",
+	       batch_count, SIZE);
+	batch_next = 0;
+	batch_round_started = 0;
 	miss = 0;
 	return 0;
 }
@@ -123,10 +160,22 @@ ssize_t leak_once(unsigned char *buf)
 {
 	ssize_t got;
 
-	if (map == MAP_FAILED)
+	if (!batch_count)
 		return -2;
-	msync(map, SIZE, MS_INVALIDATE);
-	got = pread(fd, buf, SIZE, 0);
+	if (batch_next == 0) {
+		if (batch_round_started) {
+			/* Return the previous batch to the VM free list, then
+			 * leave a gap so stack_collect() can put freshly freed
+			 * stacks above it before the next allocation pass. */
+			for (unsigned i = 0; i < batch_count; i++)
+				msync(maps[i], SIZE, MS_INVALIDATE);
+			usleep(100000 + arc4random_uniform(100000));
+		}
+		batch_round_started = 1;
+	}
+	unsigned i = batch_next;
+	batch_next = (batch_next + 1) % batch_count;
+	got = pread(fds[i], buf, SIZE, 0);
 	if (got <= 0)
 		return ++miss > MAXMISS ? -2 : -1;  /* every read failing: fixed */
 	miss = 0;
@@ -141,15 +190,21 @@ int leak_expected(const unsigned char *buf, size_t off)
 /* The app can run again in the same process: reset everything here. */
 void leak_teardown(void)
 {
-	if (map != MAP_FAILED)
-		munmap(map, SIZE);
-	map = MAP_FAILED;
-	if (fd >= 0)
-		close(fd);
-	fd = -1;
-	if (path[0])
-		unlink(path);
-	path[0] = 0;
+	for (unsigned i = 0; i < batch_count; i++) {
+		if (maps[i] != MAP_FAILED)
+			munmap(maps[i], SIZE);
+		maps[i] = MAP_FAILED;
+		if (fds[i] >= 0)
+			close(fds[i]);
+		fds[i] = -1;
+		if (paths[i]) {
+			unlink(paths[i]);
+			free(paths[i]);
+			paths[i] = NULL;
+		}
+	}
+	batch_count = 0;
+	batch_next = 0;
+	batch_round_started = 0;
 	miss = 0;
 }
-

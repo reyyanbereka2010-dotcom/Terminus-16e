@@ -301,6 +301,35 @@ int krw_deinit(void) {
     }
 }
 
+int krw_kreadbuf_direct(uint64_t address, void *output, size_t size) {
+    uint64_t start = mach_absolute_time();
+    NSRecursiveLock *lock = GlobalLock();
+    [lock lock];
+    @try {
+        int status = ValidateBuffer(address, output, size, @"kreadbuf_direct");
+        if (status != KRWStatusOK || size == 0) return status;
+        if (!(gContext.capabilities & KRWCapabilityArbitraryMappedRead)) {
+            return SetError(KRWStatusNotReady,
+                @"direct read is unavailable: this profile has no arbitrary read capability");
+        }
+        NSError *error = nil;
+        if (![gContext directReadAtAddress:address output:output
+                                      size:size error:&error]) {
+            return SetError(KRWStatusPrimitiveFailed,
+                [NSString stringWithFormat:@"direct read %@ failed: %@",
+                    Hex64(address),
+                    error.localizedDescription ?: gContext.lastError]);
+        }
+        gLastError = @"";
+        [gContext recordAPIEvent:[NSString stringWithFormat:
+            @"KRW_API kreadbuf_direct PASS address=%@ size=0x%zx route=hostvm elapsed_ms=%llu",
+            Hex64(address), size, ElapsedMilliseconds(start)]];
+        return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
 int krw_kreadbuf(uint64_t address, void *output, size_t size) {
     uint64_t start = mach_absolute_time();
     NSRecursiveLock *lock = GlobalLock();
@@ -698,6 +727,168 @@ int krw_run_bulk_probe(void) {
         }
         gLastError = @"";
         return KRWStatusOK;
+    } @finally {
+        [lock unlock];
+    }
+}
+
+static void SptmProbeLog(NSString *line) {
+    if (gContext) {
+        [gContext recordAPIEvent:line];
+    } else if (gLogger) {
+        gLogger(line);
+    }
+}
+
+BOOL krw_sptm_probe(void) {
+    NSRecursiveLock *lock = GlobalLock();
+    [lock lock];
+    @try {
+        if (!gContext.ready) {
+            SetError(KRWStatusNotReady, @"SPTM probe requested before init");
+            return NO;
+        }
+        KRWInfo info = krw_info();
+        const uint64_t slide = info.kernelSlide;
+        // t8140 (iPhone17,5, 24A446) SPTM static addresses from the
+        // decompiled retype path FUN_fffffff0270ece94.
+        const uint64_t kUATGlobal  = 0xfffffff0270921e8ULL;
+        const uint64_t kRangeLo    = 0xfffffff0270921f8ULL;
+        const uint64_t kRangeHi    = 0xfffffff027092200ULL;
+        const uint64_t kFtePtr     = 0xfffffff027091520ULL;
+        const uint64_t kTypeTable  = 0xfffffff027092230ULL;
+        const uint64_t kTypeStride = 0x90ULL;
+        const uint32_t kTypeMax    = 0x43;
+
+        SptmProbeLog([NSString stringWithFormat:
+            @"SPTM_PROBE BEGIN slide=0x%016llx base=0x%016llx",
+            slide, info.kernelBase]);
+
+        uint64_t uat = 0, rangeLo = 0, rangeHi = 0, fteBase = 0;
+        if (krw_kreadbuf(kUATGlobal + slide, &uat, sizeof(uat)) != KRWStatusOK) {
+            return NO;
+        }
+        if (krw_kreadbuf(kRangeLo + slide, &rangeLo, sizeof(rangeLo)) !=
+            KRWStatusOK) {
+            return NO;
+        }
+        if (krw_kreadbuf(kRangeHi + slide, &rangeHi, sizeof(rangeHi)) !=
+            KRWStatusOK) {
+            return NO;
+        }
+        if (krw_kreadbuf(kFtePtr + slide, &fteBase, sizeof(fteBase)) !=
+            KRWStatusOK) {
+            return NO;
+        }
+        SptmProbeLog([NSString stringWithFormat:
+            @"SPTM_PROBE GLOBALS uat=0x%016llx range_lo=0x%016llx "
+            @"range_hi=0x%016llx fte=0x%016llx",
+            uat, rangeLo, rangeHi, fteBase]);
+
+        if (uat != 0) {
+            uint64_t flagWord = 0;
+            if (krw_kreadbuf(uat + 0x80, &flagWord, sizeof(flagWord)) !=
+                KRWStatusOK) {
+                SptmProbeLog(@"SPTM_PROBE UAT flag read failed");
+            } else {
+                SptmProbeLog([NSString stringWithFormat:
+                    @"SPTM_PROBE UAT flag=0x%016llx "
+                    @"issue_gmmu_tlbis_at_retype=%d",
+                    flagWord, (int)(flagWord & 1ULL)]);
+            }
+            const uint64_t offsets[] = {0x00, 0x08, 0x82, 0x100};
+            for (size_t i = 0;
+                 i < sizeof(offsets) / sizeof(offsets[0]); ++i) {
+                uint64_t value = 0;
+                if (krw_kreadbuf(uat + offsets[i], &value, sizeof(value)) ==
+                    KRWStatusOK) {
+                    SptmProbeLog([NSString stringWithFormat:
+                        @"SPTM_PROBE UAT+0x%02llx = 0x%016llx",
+                        offsets[i], value]);
+                }
+            }
+        } else {
+            SptmProbeLog(@"SPTM_PROBE UAT global is zero");
+        }
+
+        uint32_t cpuCandidates = 0;
+        NSMutableString *candidateIds = [NSMutableString string];
+        for (uint32_t t = 0; t <= kTypeMax; ++t) {
+            uint64_t entry = 0;
+            uint64_t address = kTypeTable + slide +
+                (uint64_t)t * kTypeStride;
+            if (krw_kreadbuf(address, &entry, sizeof(entry)) != KRWStatusOK) {
+                SptmProbeLog([NSString stringWithFormat:
+                    @"SPTM_PROBE TYPE read failed id=%u", t]);
+                return NO;
+            }
+            uint32_t b0 = (uint32_t)(entry & 0xff);
+            uint32_t b1 = (uint32_t)((entry >> 8) & 0xff);
+            uint32_t b2 = (uint32_t)((entry >> 16) & 0xff);
+            uint32_t b3 = (uint32_t)((entry >> 24) & 0xff);
+            if (b1 == 3) {
+                if (cpuCandidates != 0) [candidateIds appendString:@","];
+                [candidateIds appendFormat:@"%u", t];
+                ++cpuCandidates;
+                SptmProbeLog([NSString stringWithFormat:
+                    @"SPTM_PROBE TYPE cpu id=%u b0=0x%02x b1=0x%02x "
+                    @"b2=0x%02x b3=0x%02x entry=0x%016llx",
+                    t, b0, b1, b2, b3, entry]);
+            }
+        }
+        SptmProbeLog([NSString stringWithFormat:
+            @"SPTM_PROBE TYPE CPU_CANDIDATES n=%u ids=[%@]",
+            cpuCandidates, candidateIds]);
+
+        if (fteBase == 0 || rangeHi <= rangeLo) {
+            SptmProbeLog(@"SPTM_PROBE FTE skipped: no table or range");
+            return YES;
+        }
+        uint64_t entryCount = (rangeHi - rangeLo) >> 14;
+        uint64_t scanCount = entryCount;
+        if (scanCount == 0) scanCount = 1;
+        if (scanCount > 0x80) scanCount = 0x80;
+        SptmProbeLog([NSString stringWithFormat:
+            @"SPTM_PROBE FTE BEGIN base=0x%016llx entries=%llu scan=%llu",
+            fteBase, entryCount, scanCount]);
+
+        uint64_t seenKeys[64];
+        NSUInteger seenCount = 0;
+        uint64_t nonzeroEntries = 0, gmmuEntries = 0;
+        for (uint64_t i = 0; i < scanCount; ++i) {
+            uint64_t entry = 0;
+            if (krw_kreadbuf(fteBase + i * 0x10, &entry, sizeof(entry)) !=
+                KRWStatusOK) {
+                SptmProbeLog([NSString stringWithFormat:
+                    @"SPTM_PROBE FTE read failed index=%llu", i]);
+                break;
+            }
+            if (entry != 0) ++nonzeroEntries;
+            uint32_t refcount = (uint32_t)(entry & 0xffff);
+            uint32_t type = (uint32_t)((entry >> 16) & 0xff);
+            uint32_t uvar3 = (uint32_t)((entry >> 48) & 0xffff);
+            if ((uvar3 & 0xc000) != 0) ++gmmuEntries;
+            uint64_t key = ((uint64_t)type << 16) | uvar3;
+            BOOL seen = NO;
+            for (NSUInteger j = 0; j < seenCount; ++j) {
+                if (seenKeys[j] == key) {
+                    seen = YES;
+                    break;
+                }
+            }
+            if (!seen && entry != 0 && seenCount < 64) {
+                seenKeys[seenCount++] = key;
+                SptmProbeLog([NSString stringWithFormat:
+                    @"SPTM_PROBE FTE i=%llu ref=0x%04x type=%u "
+                    @"uvar3=0x%04x gmmu=%d entry=0x%016llx",
+                    i, refcount, type, uvar3,
+                    (int)((uvar3 & 0xc000) != 0), entry]);
+            }
+        }
+        SptmProbeLog([NSString stringWithFormat:
+            @"SPTM_PROBE FTE SUMMARY scanned=%llu nonzero=%llu gmmu=%llu",
+            scanCount, nonzeroEntries, gmmuEntries]);
+        return YES;
     } @finally {
         [lock unlock];
     }

@@ -65,6 +65,11 @@ FOUNDATION_EXPORT int krw_deinit(void);
 FOUNDATION_EXPORT int krw_kreadbuf(uint64_t kaddr,
                                    void *output,
                                    size_t size);
+/// Direct arbitrary read through the frozen HOST_VM_INFO64 relay pointer.
+/// Does not use the ANE sealed-read carrier or mutate the relay contents.
+FOUNDATION_EXPORT int krw_kreadbuf_direct(uint64_t kaddr,
+                                          void *output,
+                                          size_t size);
 /// Opens the exact profile's acknowledged host_statistics64 cache session.
 /// Repeated reads in the current 16-byte window need no ANE model load.
 /// Always pair a successful begin with krw_kread_bulk_session_end().
@@ -100,5 +105,11 @@ FOUNDATION_EXPORT NSString *krw_last_error(void);
 FOUNDATION_EXPORT int krw_run_probe(void);
 /// Bounded read/write/restore regression for the acknowledged bulk backend.
 FOUNDATION_EXPORT int krw_run_bulk_probe(void);
+/// Read-only observation of the t8140 SPTM retype-gate state: reads the SPTM
+/// globals (UAT pointer, protected range, FTE table pointer), the type
+/// descriptor table and a bounded sample of the FTE table through the kernel
+/// I/O primitive, logging decoded results to the KRW logger. Performs no
+/// kernel writes. Returns YES when the read pass completes.
+FOUNDATION_EXPORT BOOL krw_sptm_probe(void);
 
 NS_ASSUME_NONNULL_END

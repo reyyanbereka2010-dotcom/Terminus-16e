@@ -42,6 +42,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)recordAPIEvent:(NSString *)line;
 - (BOOL)teardownWithError:(NSError **)error;
+- (BOOL)directReadAtAddress:(uint64_t)address
+                     output:(void *)output
+                       size:(size_t)size
+                      error:(NSError **)error;
 - (BOOL)cleanReadAtAddress:(uint64_t)address
                     output:(void *)output
                       size:(size_t)size
