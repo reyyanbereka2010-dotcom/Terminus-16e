@@ -122,9 +122,7 @@ jobs:
               dist/Terminus.ipa.sha256 \
               --target "${{ github.sha }}" \
               --title "Terminus $TAG_NAME" \
-              --notes "Automated unsigned \`arm64e\` IPA build from \`${{ github.sha }}\`.
-
-**SHA-256 (\`Terminus.ipa\`):** \`$SHA256\`" \
+              --notes "$(printf 'Automated unsigned `arm64e` IPA build from `%s`.\n\n**SHA-256 (`Terminus.ipa`):** `%s`' '${{ github.sha }}' "$SHA256")" \
               --generate-notes \
               "${EXTRA_ARGS[@]}"
           fi
