@@ -1,5 +1,6 @@
 #import "krw.h"
 #import "root_signal.h"
+#import "sptm_bypass.h"
 
 #import <UIKit/UIKit.h>
 #import <fcntl.h>
@@ -152,9 +153,9 @@ static void TerminusConsole(NSString *line)
     }
     self.autoStarted = YES;
     if (noArguments) {
-        // airbridge launches without argv; make that launch run the direct
-        // kernproc -> self proc walk and ucred patch.
-        setenv("KRW_DEFAULT_WALK_PATCH", "1", 1);
+        // airbridge launches without argv; make that launch run the SPTM
+        // stale-GMMU-mapping / UPT page-table injection experiment.
+        setenv("TERMINUS_DEFAULT_SPTM_BYPASS", "1", 1);
     }
     [UIApplication sharedApplication].idleTimerDisabled = YES;
     [self run];
@@ -336,6 +337,36 @@ static void TerminusConsole(NSString *line)
             }
             [self appendStage:@"PASS"];
             [self append:@"SPTM probe completed."];
+            [self finish:KRWStatusOK];
+            return;
+        }
+
+        if ([arguments containsObject:@"--sptm-bypass"] ||
+            [NSProcessInfo.processInfo.environment[@"TERMINUS_DEFAULT_SPTM_BYPASS"] boolValue]) {
+            [self setRunTitle:@"SPTM BYPASS"];
+            [self appendStage:@"2/2  SPTM GPU stale-mapping probe"];
+            [self append:@"Mapping user pages into the GPU GMMU, releasing "
+                @"the CPU pages, forcing page-table churn, and classifying "
+                @"what physical page the stale GMMU translation resolves to."];
+            BOOL bypassOK = sptm_bypass_run(logger);
+            NSString *bypassError = bypassOK ? nil :
+                [krw_last_error() ?: @"SPTM bypass probe failed" copy];
+            status = krw_deinit();
+            if (status != KRWStatusOK) {
+                [self appendStage:@"FAIL"];
+                [self append:[NSString stringWithFormat:
+                    @"Socket cleanup failed: %@", krw_last_error()]];
+                [self finish:status];
+                return;
+            }
+            if (!bypassOK) {
+                [self appendStage:@"FAIL"];
+                [self append:bypassError ?: @"SPTM bypass probe failed."];
+                [self finish:KRWStatusPrimitiveFailed];
+                return;
+            }
+            [self appendStage:@"PASS"];
+            [self append:@"SPTM bypass probe completed."];
             [self finish:KRWStatusOK];
             return;
         }

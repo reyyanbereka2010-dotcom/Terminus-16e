@@ -85,6 +85,10 @@ FOUNDATION_EXPORT int krw_kwrite64_observed(uint64_t kaddr, uint64_t value);
 /// fields whose new value is numerically greater than the current one.
 /// Unavailable on the 24B156 socket targets after ANE stops.
 FOUNDATION_EXPORT int krw_kmax64(uint64_t kaddr, uint64_t value);
+/// Log-suppressed variants used inside tight kernel publication windows.
+/// They perform the same carrier transactions without per-event logging.
+FOUNDATION_EXPORT int krw_kmax64_quiet(uint64_t kaddr, uint64_t value);
+FOUNDATION_EXPORT int krw_kwrite64_synth_quiet(uint64_t kaddr, uint64_t value);
 /// Set exactly eight bytes to zero. The 24B156 socket routes use the
 /// socket; other profiles use the ANE zero carrier. Callers must account for
 /// every field in those eight bytes.

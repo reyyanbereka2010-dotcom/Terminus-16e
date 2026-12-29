@@ -25,6 +25,11 @@ NS_ASSUME_NONNULL_BEGIN
                                          error:(NSError **)error;
 - (BOOL)acknowledgeObservedLoadResult:(KRWModelLoadResult *)result
                                 error:(NSError **)error;
+- (BOOL)pinObservedLoadResult:(KRWModelLoadResult *)result
+                        error:(NSError **)error;
+- (BOOL)waitForUnloadResult:(KRWModelLoadResult *)result
+                    timeout:(NSTimeInterval)timeout
+                      error:(NSError **)error;
 - (void)beginBufferedJournal;
 - (void)endBufferedJournal;
 - (void)beginBatchedJournal;

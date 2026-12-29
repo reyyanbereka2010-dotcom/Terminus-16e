@@ -221,6 +221,10 @@ static void KRWAppendLoadJournal(NSString *line) {
 @property(nonatomic) NSUInteger sequence;
 @property(nonatomic, copy) NSString *tag;
 @property(nonatomic) BOOL claimed;
+@property(nonatomic) BOOL pinned;
+@property(nonatomic) BOOL completed;
+@property(nonatomic) BOOL failed;
+@property(nonatomic, copy) NSString *failureMessage;
 @end
 
 @implementation KRWModelUnloadTicket
@@ -599,6 +603,26 @@ static BOOL KRWDirectLoadClonedModel(
             if (error) *error = directoryError;
             return NO;
         }
+        // Remove carrier files left behind by an interrupted or failed run.
+        // A killed process leaves krw-models entries on disk; thousands of
+        // 64-80 KiB carriers can accumulate across runs and eventually make
+        // the whole data volume report ENOSPC during ANE loads.
+        NSUInteger staleModelsRemoved = 0;
+        NSArray<NSURL *> *staleModels = [[NSFileManager defaultManager]
+            contentsOfDirectoryAtURL:_modelDirectory
+          includingPropertiesForKeys:nil options:0 error:nil];
+        for (NSURL *staleURL in staleModels) {
+            if ([[NSFileManager defaultManager] removeItemAtURL:staleURL
+                                                          error:nil]) {
+                ++staleModelsRemoved;
+            }
+        }
+        NSDictionary<NSFileAttributeKey, id> *fsAttributes =
+            [[NSFileManager defaultManager]
+                attributesOfFileSystemForPath:_modelDirectory.path
+                                        error:nil];
+        NSNumber *freeBytes =
+            fsAttributes[NSFileSystemFreeSize] ?: @0;
         _heldObjects = [NSMutableArray array];
         [_heldObjects addObject:_client];
         _cleanupQueue = dispatch_queue_create(
@@ -612,8 +636,11 @@ static BOOL KRWDirectLoadClonedModel(
         _lastUnloadFailure = nil;
         KRWResetLoadJournal();
         KRWAppendLoadJournal([NSString stringWithFormat:
-            @"TRANSPORT_START qos=%u mode=%@", _qos,
-            _useH12CloneTransport ? @"h12-compiler-clone" : @"direct"]);
+            @"TRANSPORT_START qos=%u mode=%@ stale_removed=%lu free_mb=%llu",
+            _qos,
+            _useH12CloneTransport ? @"h12-compiler-clone" : @"direct",
+            (unsigned long)staleModelsRemoved,
+            (unsigned long long)(freeBytes.unsignedLongLongValue / (1024ULL * 1024ULL))]);
         _started = YES;
         return YES;
     }
@@ -671,6 +698,11 @@ static BOOL KRWDirectLoadClonedModel(
                 ++_unloadFailureCount;
                 _lastUnloadFailure = [failure copy];
             }
+            @synchronized (ticket) {
+                ticket.completed = YES;
+                ticket.failed = failure.length != 0;
+                ticket.failureMessage = [failure copy];
+            }
             if (_pendingUnloads != 0) --_pendingUnloads;
             [condition broadcast];
             [condition unlock];
@@ -703,9 +735,86 @@ static BOOL KRWDirectLoadClonedModel(
     // for immediate teardown through acknowledgeObservedLoadResult:error:.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, KRWUnloadDelayNS),
                    _cleanupQueue, ^{
+        // A pinned store carrier must remain loaded until its caller has
+        // finished reading through the pointer it installed. Otherwise the
+        // unload can run during the copyout and corrupt the live pointer
+        // field.
+        @synchronized (ticket) {
+            if (ticket.pinned) return;
+        }
         [self performUnloadTicket:ticket reason:@"visibility-timeout"];
     });
     return ticket;
+}
+
+- (BOOL)pinObservedLoadResult:(KRWModelLoadResult *)result
+                        error:(NSError **)error {
+    if (!result || result.programHandle == 0) return YES;
+    KRWModelUnloadTicket *ticket = result.unloadTicket;
+    if (!ticket) {
+        if (error) *error = KRWTransportError(13,
+            @"loaded ANE result has no unload ticket to pin");
+        return NO;
+    }
+    @synchronized (ticket) {
+        if (ticket.claimed) {
+            if (error) *error = KRWTransportError(14,
+                @"cannot pin an ANE result that is already unloading");
+            return NO;
+        }
+        ticket.pinned = YES;
+    }
+    KRWAppendLoadJournal([NSString stringWithFormat:
+        @"PIN seq=%lu tag=%@", (unsigned long)ticket.sequence,
+        ticket.tag ?: @"unknown"]);
+    return YES;
+}
+
+- (BOOL)waitForUnloadResult:(KRWModelLoadResult *)result
+                    timeout:(NSTimeInterval)timeout
+                      error:(NSError **)error {
+    if (!result || result.programHandle == 0) return YES;
+    KRWModelUnloadTicket *ticket = result.unloadTicket;
+    if (!ticket) {
+        if (error) *error = KRWTransportError(13,
+            @"loaded ANE result has no unload ticket to wait for");
+        return NO;
+    }
+    if (!(timeout > 0)) {
+        if (error) *error = KRWTransportError(7,
+            @"ANE unload wait timeout must be positive");
+        return NO;
+    }
+    NSCondition *condition = nil;
+    @synchronized (self) {
+        condition = _unloadCondition;
+    }
+    if (!condition) {
+        if (error) *error = KRWTransportError(7,
+            @"ANE transport has no unload tracking condition");
+        return NO;
+    }
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:timeout];
+    [condition lock];
+    while (!ticket.completed) {
+        if (![condition waitUntilDate:deadline] && !ticket.completed) {
+            [condition unlock];
+            if (error) *error = KRWTransportError(15,
+                [NSString stringWithFormat:
+                    @"ANE unload wait timed out for tag %@",
+                    ticket.tag ?: @"unknown"]);
+            return NO;
+        }
+    }
+    BOOL failed = ticket.failed;
+    NSString *failure = [ticket.failureMessage copy];
+    [condition unlock];
+    if (failed) {
+        if (error) *error = KRWTransportError(9,
+            failure ?: @"ANE unload failed while waiting");
+        return NO;
+    }
+    return YES;
 }
 
 - (BOOL)acknowledgeObservedLoadResult:(KRWModelLoadResult *)result
@@ -725,6 +834,9 @@ static BOOL KRWDirectLoadClonedModel(
     KRWAppendLoadJournal([NSString stringWithFormat:
         @"UNLOAD_REQUEST seq=%lu tag=%@ reason=observed-store",
         (unsigned long)ticket.sequence, ticket.tag]);
+    @synchronized (ticket) {
+        ticket.pinned = NO;
+    }
     dispatch_async(_cleanupQueue, ^{
         [self performUnloadTicket:ticket reason:@"observed-store"];
     });

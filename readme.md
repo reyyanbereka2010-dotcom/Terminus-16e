@@ -115,6 +115,30 @@ The `iPhone19,2` / `24A446` profile is runtime-validated on iPhone 18 Pro. Its
 `arm64e.x1` kernel layout, H18 carrier planes, scratch window, standard kernel
 I/O proof and acknowledged bulk session were all verified on the exact build.
 
+## iPhone 16e (`iPhone17,5` / `24A446`) fork additions
+
+This fork ([Terminus-16e](https://github.com/reyyanbereka2010-dotcom/Terminus-16e))
+adds iPhone 16e (`iPhone17,5`, `t8140` / A18, iOS `27.0.1` `24A446`) target
+bringup and SPTM/GMMU stale-mapping diagnostics:
+
+- **Target profile & H18 `s9` carriers:** `device_profiles/iphone17,5-24a446.json`
+  with `resources/read_s9_template.hwx` and `resources/zero_s9_template.hwx`.
+  `target_profile.m` uses `host_statistics64` flavor `6` / count `26`
+  (`HOST_EXPIRED_TASK_INFO` v2, slot `9`, 104-byte cached window) paired with
+  flavor `5` / count `12` (slot `2`) acknowledgement reads so standing
+  `VM_INFO64`/`CPU_LOAD` caches stay untouched.
+- **Quiet & timing-window helpers (`sources/krw/krw.h`, `krw_api.m`):**
+  `krw_kmax64_quiet` and `krw_kwrite64_synth_quiet` suppress per-transaction
+  journal callbacks inside tight publication windows, and `krw_sptm_probe` wraps
+  UAT/FTE scans in an acknowledged `ack-cache` bulk session.
+- **SPTM stale-GMMU probe (`--sptm-bypass` / `TERMINUS_DEFAULT_SPTM_BYPASS`):**
+  implemented in `sources/krw/sptm_bypass.h` and `sources/krw/sptm_bypass.m`
+  (wired into `src/main.m`). Maps user pages into the GPU GMMU via zero-copy
+  Metal buffers, drives memory pressure and sparse leaf-table churn with
+  zero-KRW GPU hit-buffer signaling and physmap-guarded `WalkUserVA` checks, and
+  classifies stale-translation reuse (alongside `sources/krw/root_signal.{h,m}`
+  and `sources/root_payload.c`).
+
 ## Credits
 
 - [0xjohnny](https://x.com/0xjohnny) for developing the ANE kernel exploit.
